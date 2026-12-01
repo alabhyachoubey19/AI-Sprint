@@ -117,6 +117,14 @@ function resolveDates(text, meetingDate, config = {}) {
       }
     }
 
+    const dayMonthMatch = lower.match(/^\d{1,2}(?:st|nd|rd|th)?\s+([a-z]+)/);
+    const monthDayMatch = lower.match(/^([a-z]+)\s+\d{1,2}/);
+    const isAbsolute =
+      /^\d{4}-\d{2}-\d{2}$/.test(lower) ||
+      /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(lower) ||
+      (dayMonthMatch && monthMap[dayMonthMatch[1]] !== undefined) ||
+      (monthDayMatch && monthMap[monthDayMatch[1]] !== undefined);
+
     hits.push({
       raw: fullMatch,
       dateText: rawExpr,
@@ -124,12 +132,7 @@ function resolveDates(text, meetingDate, config = {}) {
       iso: resolved,
       needsReview: needsReview,
       index: match.index,
-      kind: /^\d{4}-\d{2}-\d{2}$/.test(lower) ||
-        /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(lower) ||
-        /^\d{1,2}(?:st|nd|rd|th)?\s+[a-z]+/i.test(lower) ||
-        /^[a-z]+\s+\d{1,2}/i.test(lower)
-        ? "absolute"
-        : "relative"
+      kind: isAbsolute ? "absolute" : "relative"
     });
   }
 
