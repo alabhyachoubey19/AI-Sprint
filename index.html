@@ -1,65 +1,80 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f4f6f8">
-  <title>Meeting Notes → Action Items</title>
-  <link rel="stylesheet" href="css/style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meeting Notes to Action Items</title>
+  <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
-  <main class="shell">
-    <header class="page-header">
-      <div>
-        <p class="eyebrow">Electromania AI Sprint · Problem 06</p>
-        <h1>Meeting notes <span aria-hidden="true">→</span> action items</h1>
-        <p class="subtitle">Turn rough notes into a clear list of tasks, owners, and deadlines.</p>
+  <header class="topbar">
+    <h1>Meeting Notes → Action Items</h1>
+    <span class="subtitle">Rule-Based Task, Owner &amp; Deadline Extractor</span>
+  </header>
+
+  <main class="split-layout">
+    <!-- Left Panel: Inputs -->
+    <section class="panel input-panel">
+      <div class="field-row">
+        <div class="field">
+          <label for="meeting-date">Meeting Date</label>
+          <input type="date" id="meeting-date" />
+        </div>
+        <div class="field">
+          <label for="attendees-input">Attendees (comma-separated)</label>
+          <input type="text" id="attendees-input" placeholder="e.g. Rahul, Priya, Sneha" />
+        </div>
       </div>
-    </header>
 
-    <div class="workspace">
-      <section class="panel input-panel" aria-labelledby="input-title">
-        <div class="section-heading">
-          <div><p class="eyebrow">Step 1</p><h2 id="input-title">Meeting notes</h2></div>
-          <button class="button button-quiet" id="sample-button" type="button">Load sample</button>
-        </div>
-        <label class="field-label" for="notes">Paste notes</label>
-        <textarea id="notes" placeholder="Paste meeting notes here…&#10;&#10;Rahul will send the revised budget by Friday."></textarea>
-        <div class="field-grid">
-          <div>
-            <label class="field-label" for="meeting-date">Meeting date</label>
-            <input id="meeting-date" type="date">
-          </div>
-          <div>
-            <label class="field-label" for="attendees">Attendees <span class="optional">optional</span></label>
-            <input id="attendees" type="text" placeholder="Rahul, Priya, Neha">
-          </div>
-        </div>
-        <p class="helper" id="date-notice" role="status"></p>
-        <button class="button button-primary extract-button" id="extract-button" type="button">Extract action items</button>
-        <p class="input-error" id="input-error" role="alert" hidden></p>
-      </section>
+      <div class="field grow">
+        <label for="notes-input">Meeting Notes</label>
+        <textarea
+          id="notes-input"
+          placeholder="Paste messy meeting notes here...&#10;Example:&#10;Date: 2026-12-07&#10;- Rahul will send the updated slides by Friday&#10;- Someone needs to fix the login bug tomorrow"
+        ></textarea>
+      </div>
 
-      <section class="panel results-panel" aria-labelledby="results-title">
-        <div class="section-heading results-heading">
-          <div><p class="eyebrow">Step 2</p><h2 id="results-title">Action items</h2></div>
-          <div class="export-actions">
-            <button class="button button-secondary" id="copy-button" type="button" disabled>Copy table</button>
-            <button class="button button-secondary" id="csv-button" type="button" disabled>Download CSV</button>
-          </div>
+      <div id="status-msg" class="status-msg" role="alert"></div>
+
+      <div class="button-group">
+        <button id="extract-btn" class="btn primary">Extract</button>
+        <button id="sample-btn" class="btn secondary">Load Sample</button>
+        <button id="clear-btn" class="btn ghost">Clear</button>
+      </div>
+    </section>
+
+    <!-- Right Panel: Results -->
+    <section class="panel output-panel">
+      <div class="results-header">
+        <div id="summary-line" class="summary-line">0 tasks · 0 unassigned</div>
+        <div class="export-buttons">
+          <button id="copy-btn" class="btn secondary" disabled>Copy Table</button>
+          <button id="csv-btn" class="btn secondary" disabled>Download CSV</button>
         </div>
-        <p class="summary" id="summary" aria-live="polite">Paste notes and extract to see action items.</p>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th scope="col">#</th><th scope="col">Task</th><th scope="col">Owner</th><th scope="col">Deadline</th><th scope="col">Original sentence</th></tr></thead>
-            <tbody id="results-body"><tr class="empty-row"><td colspan="5">Your extracted tasks will appear here.</td></tr></tbody>
-          </table>
-        </div>
-        <p class="legend"><span class="badge badge-owner">Unassigned</span> owner missing <span class="badge badge-multiple">Multiple dates</span> dates found <span class="badge badge-review">Review</span> check date</p>
-      </section>
-    </div>
-    <footer>Dates are resolved relative to the meeting date. Please review flagged or ambiguous items.</footer>
+      </div>
+
+      <div class="table-wrapper">
+        <table id="results-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Task</th>
+              <th>Owner</th>
+              <th>Deadline</th>
+              <th>Original sentence</th>
+            </tr>
+          </thead>
+          <tbody id="results-body">
+            <tr class="empty-row">
+              <td colspan="5">Paste notes on the left and click <strong>Extract</strong>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
   </main>
+
+  <!-- Required script load order: config, dateResolver, extractor, app -->
   <script src="src/config.js"></script>
   <script src="src/dateResolver.js"></script>
   <script src="src/extractor.js"></script>
