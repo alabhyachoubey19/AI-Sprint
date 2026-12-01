@@ -34,8 +34,42 @@ const FALLBACK_CONFIG = {
     "were",
     "had"
   ],
+  noOwnerWords: [
+    "someone",
+    "somebody",
+    "anyone",
+    "anybody",
+    "team",
+    "we",
+    "everyone",
+    "nobody"
+  ],
   unassignedLabel: "Unassigned"
 };
+
+// Common sentence-start filler words, pronouns, days, months, and generic nouns that are not people's names.
+const NON_NAME_WORDS = new Set([
+  "the", "a", "an", "this", "that", "these", "those",
+  "it", "he", "she", "they", "we", "you", "i", "me", "us", "him", "her", "them",
+  "please", "let", "let's", "lets", "tell", "ask", "remind", "have", "get",
+  "make", "ensure", "confirm", "check", "send", "update", "review", "follow",
+  "notify", "ping", "can", "could", "would", "will", "shall", "should", "must",
+  "action", "todo", "task", "tasks", "item", "items", "note", "notes",
+  "next", "first", "then", "also", "so", "and", "or", "but", "if", "when",
+  "while", "before", "after", "by", "on", "in", "at", "for", "from", "with",
+  "to", "of", "as", "into", "about", "until", "till", "during",
+  "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+  "january", "february", "march", "april", "may", "june", "july", "august",
+  "september", "october", "november", "december",
+  "today", "tomorrow", "yesterday", "eod", "eow", "asap", "fyi", "tbd",
+  "all", "both", "each", "every", "some", "any", "no", "none", "one", "two",
+  "client", "customer", "manager", "lead", "engineering", "design", "marketing",
+  "sales", "product", "hr", "finance", "legal", "ops", "support", "management",
+  "budget", "report", "meeting", "project", "website", "server", "database",
+  "document", "docs", "proposal", "invoice", "schedule", "agenda", "release",
+  "feature", "bug", "issue", "ticket", "slide", "slides", "deck", "email",
+  "demo", "launch", "sprint", "plan", "draft", "file", "code", "api", "ui", "ux", "qa", "pr"
+]);
 
 // Stub date resolver used when DateResolver is not available in the environment.
 function stubResolveDates() {
@@ -369,7 +403,279 @@ function isTask(sentence, config) {
   }
 }
 
-// Extracts task objects from raw meeting notes; owner assignment and date resolution are deferred to later steps.
+// Properly capitalizes each word and hyphen/apostrophe segment of a person's name.
+function capitalizeName(name) {
+  if (!name || typeof name !== "string") {
+    return "";
+  }
+
+  return name
+    .trim()
+    .replace(/^@+/, "")
+    .replace(/[,.;:!?]+$/, "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) =>
+      word
+        .split(/([-'])/)
+        .map((part) => {
+          if (part === "-" || part === "'") {
+            return part;
+          }
+          return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
+        })
+        .join("")
+    )
+    .join(" ");
+}
+
+// Builds a case-insensitive lookup structure for the provided attendees list.
+function buildAttendeeLookup(attendees) {
+  const exactMap = new Map();
+  const firstNameMap = new Map();
+
+  if (!Array.isArray(attendees)) {
+    return { exactMap, firstNameMap };
+  }
+
+  for (const entry of attendees) {
+    if (typeof entry !== "string" || !entry.trim()) {
+      continue;
+    }
+    const clean = capitalizeName(entry);
+    const lower = clean.toLowerCase();
+    exactMap.set(lower, clean);
+
+    const firstWord = lower.split(/\s+/)[0];
+    if (firstWord && !firstNameMap.has(firstWord)) {
+      firstNameMap.set(firstWord, clean);
+    }
+  }
+
+  return { exactMap, firstNameMap };
+}
+
+// Checks whether a word or phrase is in the configured noOwnerWords list (e.g., "someone", "we", "team").
+function isNoOwnerWord(phrase, config) {
+  if (!phrase || typeof phrase !== "string") {
+    return false;
+  }
+  const lower = phrase.trim().replace(/^@+/, "").toLowerCase();
+  const list = Array.isArray(config.noOwnerWords) ? config.noOwnerWords : [];
+  return list.some((w) => typeof w === "string" && w.trim().toLowerCase() === lower);
+}
+
+// Validates a single candidate name token or multi-word name and returns { name, isAttendee } or null.
+function validateSingleName(candidate, config, attendeeLookup, allowExplicitMention) {
+  if (!candidate || typeof candidate !== "string") {
+    return null;
+  }
+
+  const hadAtPrefix = candidate.trim().startsWith("@");
+  const cleaned = candidate
+    .trim()
+    .replace(/^@+/, "")
+    .replace(/[,.;:!?]+$/, "")
+    .trim();
+
+  if (!cleaned || cleaned.length > 40) {
+    return null;
+  }
+
+  if (isNoOwnerWord(cleaned, config)) {
+    return null;
+  }
+
+  const lower = cleaned.toLowerCase();
+
+  // Prefer matching against the provided attendees array (case-insensitive).
+  if (attendeeLookup.exactMap.has(lower)) {
+    return { name: attendeeLookup.exactMap.get(lower), isAttendee: true };
+  }
+  if (!cleaned.includes(" ") && attendeeLookup.firstNameMap.has(lower)) {
+    return { name: capitalizeName(cleaned), isAttendee: true };
+  }
+
+  const words = cleaned.split(/\s+/);
+  if (words.length > 3) {
+    return null;
+  }
+
+  for (const word of words) {
+    const wordLower = word.toLowerCase();
+    if (NON_NAME_WORDS.has(wordLower) || isNoOwnerWord(wordLower, config)) {
+      return null;
+    }
+    if (!allowExplicitMention && !hadAtPrefix && !/^[A-Z][a-zA-Z'-]*$/.test(word)) {
+      return null;
+    }
+    if (!/^[A-Za-z][a-zA-Z'-]*$/.test(word)) {
+      return null;
+    }
+  }
+
+  return { name: capitalizeName(cleaned), isAttendee: false };
+}
+
+// Parses a subject phrase (which may contain "Name1, Name2 and Name3" or lead-in verbs like "tell Rahul") into valid names.
+function parseNameList(rawPhrase, config, attendeeLookup, allowExplicitMention) {
+  if (!rawPhrase || typeof rawPhrase !== "string") {
+    return [];
+  }
+
+  // Strip leading directive/filler words such as "tell", "ask", "remind", "please", "can you", "let's".
+  let cleaned = rawPhrase.trim();
+  let previous;
+  do {
+    previous = cleaned;
+    cleaned = cleaned
+      .replace(
+        /^(?:please|let's|lets|can\s+you|could\s+you|would\s+you|will\s+you|tell|ask|remind|have|get|notify|ping|ensure|make\s+sure|so|then|also|next|first|and|but)\s+/i,
+        ""
+      )
+      .trim();
+  } while (cleaned !== previous);
+
+  // Split by commas and "and" / "&" to support single and multiple owners ("Name1, Name2").
+  const rawParts = cleaned
+    .split(/\s*(?:,|\band\b|&)\s*/i)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const validEntries = [];
+  for (const part of rawParts) {
+    // Also strip leading directive verbs on individual parts (e.g., "and tell Priya").
+    const trimmedPart = part
+      .replace(/^(?:tell|ask|remind|have|get|notify|ping|please)\s+/i, "")
+      .trim();
+    const result = validateSingleName(trimmedPart, config, attendeeLookup, allowExplicitMention);
+    if (result) {
+      validEntries.push(result);
+    }
+  }
+
+  // If any candidates matched the attendees list, prefer those attendee matches.
+  const attendeeMatches = validEntries.filter((entry) => entry.isAttendee);
+  const chosen = attendeeMatches.length > 0 ? attendeeMatches : validEntries;
+
+  // Deduplicate names while preserving order.
+  const seen = new Set();
+  const names = [];
+  for (const entry of chosen) {
+    const key = entry.name.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      names.push(entry.name);
+    }
+  }
+
+  return names;
+}
+
+// Detects the task owner from a sentence using speaker context, explicit assignments, action cues, and attendees.
+function detectOwner(sentence, config, attendees) {
+  try {
+    const cfg = getActiveConfig(config);
+    const unassigned = cfg.unassignedLabel || "Unassigned";
+    const attendeeLookup = buildAttendeeLookup(attendees);
+
+    let text = "";
+    let speaker = null;
+
+    if (typeof sentence === "string") {
+      const extracted = extractSpeakerPrefix(sentence.trim(), cfg);
+      text = extracted.strippedText;
+      speaker = extracted.speaker;
+    } else if (sentence && typeof sentence === "object") {
+      text = typeof sentence.text === "string" ? sentence.text.trim() : "";
+      speaker = typeof sentence.speaker === "string" ? sentence.speaker.trim() : null;
+    }
+
+    if (!text) {
+      return { owner: unassigned, flags: ["no_owner"] };
+    }
+
+    // Rule 4: First-person commitment ("I will" / "I'll" / "I should" / "I need to" / "I have to") with a known speaker.
+    if (
+      speaker &&
+      /\bI(?:'ll|\s+(?:will|shall|should|must|need\s+to|have\s+to|am\s+going\s+to)|'m\s+going\s+to)\b/.test(text)
+    ) {
+      const validSpeaker = validateSingleName(speaker, cfg, attendeeLookup, true);
+      if (validSpeaker) {
+        return { owner: validSpeaker.name, flags: [] };
+      }
+    }
+
+    // Rule 2a: Explicit "@Name" mentions (supports "@Rahul and @Priya").
+    const atMentionMatch = text.match(
+      /@[A-Za-z][a-zA-Z'-]*(?:\s*(?:,|\band\b|&)\s*@?[A-Za-z][a-zA-Z'-]*)*/
+    );
+    if (atMentionMatch) {
+      const names = parseNameList(atMentionMatch[0], cfg, attendeeLookup, true);
+      if (names.length > 0) {
+        return { owner: names.join(", "), flags: [] };
+      }
+    }
+
+    // Rule 2b: "assigned to Name" (stops before deadline/preposition phrases like "by Friday").
+    const assignedToMatch = text.match(
+      /\bassigned\s+to\s+(@?[A-Za-z][a-zA-Z'-]*(?:\s+[A-Za-z][a-zA-Z'-]*){0,2}(?:\s*(?:,|\band\b|&)\s*@?[A-Za-z][a-zA-Z'-]*(?:\s+[A-Za-z][a-zA-Z'-]*){0,2})*)/i
+    );
+    if (assignedToMatch) {
+      const cleanedTarget = assignedToMatch[1]
+        .split(/\s+(?:by|on|for|before|after|until|till|from|with|in|at|who|that|which)\b/i)[0]
+        .trim();
+      const names = parseNameList(cleanedTarget, cfg, attendeeLookup, true);
+      if (names.length > 0) {
+        return { owner: names.join(", "), flags: [] };
+      }
+    }
+
+    // Rule 2c: "Name is/are responsible for ..."
+    const responsibleMatch = text.match(
+      /^(.+?)\s+(?:is|are)?\s*responsible\s+for\b/i
+    );
+    if (responsibleMatch) {
+      const names = parseNameList(responsibleMatch[1], cfg, attendeeLookup, false);
+      if (names.length > 0) {
+        return { owner: names.join(", "), flags: [] };
+      }
+    }
+
+    // Rules 1 & 3: "Name will/to/should/needs to/has to ..." and "Name1, Name2 and Name3 will/to ..."
+    const actionOwnerMatch = text.match(
+      /^(.+?)\s+(?:will|'ll|shall|should|must|needs\s+to|need\s+to|has\s+to|have\s+to|(?:is|are)\s+going\s+to|to\s+[a-z]{2,})\b/i
+    );
+    if (actionOwnerMatch) {
+      let subjectChunk = actionOwnerMatch[1].trim();
+
+      // If there is an introductory clause before a comma (e.g., "After the meeting, Rahul will..."), inspect the trailing clause if the first part isn't a name.
+      if (subjectChunk.includes(",")) {
+        const commaParts = subjectChunk.split(",").map((p) => p.trim()).filter(Boolean);
+        const firstPartNames = parseNameList(commaParts[0], cfg, attendeeLookup, false);
+        if (firstPartNames.length === 0 && commaParts.length > 1) {
+          subjectChunk = commaParts.slice(1).join(", ");
+        }
+      }
+
+      const names = parseNameList(subjectChunk, cfg, attendeeLookup, false);
+      if (names.length > 0) {
+        return { owner: names.join(", "), flags: [] };
+      }
+    }
+
+    // Rule 6: noOwnerWords or no owner found -> return unassignedLabel with "no_owner" flag.
+    return { owner: unassigned, flags: ["no_owner"] };
+  } catch (err) {
+    const fallbackUnassigned =
+      config && typeof config.unassignedLabel === "string"
+        ? config.unassignedLabel
+        : FALLBACK_CONFIG.unassignedLabel;
+    return { owner: fallbackUnassigned, flags: ["no_owner"] };
+  }
+}
+
+// Extracts task objects from raw meeting notes with detected owners and flags.
 function extractTasks(notesText, meetingDate, config, attendees) {
   try {
     if (typeof notesText !== "string" || !notesText.trim()) {
@@ -395,15 +701,17 @@ function extractTasks(notesText, meetingDate, config, attendees) {
         dates = [];
       }
 
+      const { owner, flags } = detectOwner(sentence, cfg, attendees);
+
       tasks.push({
         id: `task-${tasks.length + 1}`,
         task: sentence.text,
-        owner: cfg.unassignedLabel,
+        owner: owner,
         deadline: null,
         deadlineRaw: null,
         allDates: dates,
         originalSentence: sentence.originalText,
-        flags: []
+        flags: flags
       });
     }
 
@@ -414,7 +722,7 @@ function extractTasks(notesText, meetingDate, config, attendees) {
 }
 
 // Export public functions for both Node.js (CommonJS) and browser environments.
-const Extractor = { extractTasks, splitSentences, isTask };
+const Extractor = { extractTasks, splitSentences, isTask, detectOwner };
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = Extractor;
