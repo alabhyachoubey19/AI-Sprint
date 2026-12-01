@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meeting Notes to Action Items</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>Meeting Notes → Action Items</h1>
+    <span class="subtitle">Rule-Based Task, Owner &amp; Deadline Extractor</span>
+  </header>
+
+  <main class="split-layout">
+    <!-- Left Panel: Inputs -->
+    <section class="panel input-panel">
+      <div class="field-row">
+        <div class="field">
+          <label for="meeting-date">Meeting Date</label>
+          <input type="date" id="meeting-date" />
+        </div>
+        <div class="field">
+          <label for="attendees-input">Attendees (comma-separated)</label>
+          <input type="text" id="attendees-input" placeholder="e.g. Rahul, Priya, Sneha" />
+        </div>
+      </div>
+
+      <div class="field grow">
+        <label for="notes-input">Meeting Notes</label>
+        <textarea
+          id="notes-input"
+          placeholder="Paste messy meeting notes here...&#10;Example:&#10;Date: 2026-12-07&#10;- Rahul will send the updated slides by Friday&#10;- Someone needs to fix the login bug tomorrow"
+        ></textarea>
+      </div>
+
+      <div id="status-msg" class="status-msg" role="alert"></div>
+
+      <div class="button-group">
+        <button id="extract-btn" class="btn primary">Extract</button>
+        <button id="sample-btn" class="btn secondary">Load Sample</button>
+        <button id="clear-btn" class="btn ghost">Clear</button>
+      </div>
+    </section>
+
+    <!-- Right Panel: Results -->
+    <section class="panel output-panel">
+      <div class="results-header">
+        <div id="summary-line" class="summary-line">0 tasks · 0 unassigned</div>
+        <div class="export-buttons">
+          <button id="copy-btn" class="btn secondary" disabled>Copy Table</button>
+          <button id="csv-btn" class="btn secondary" disabled>Download CSV</button>
+        </div>
+      </div>
+
+      <div class="table-wrapper">
+        <table id="results-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Task</th>
+              <th>Owner</th>
+              <th>Deadline</th>
+              <th>Original sentence</th>
+            </tr>
+          </thead>
+          <tbody id="results-body">
+            <tr class="empty-row">
+              <td colspan="5">Paste notes on the left and click <strong>Extract</strong>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Required script load order: config, dateResolver, extractor, app -->
+  <script src="src/config.js"></script>
+  <script src="src/dateResolver.js"></script>
+  <script src="src/extractor.js"></script>
+  <script src="src/app.js"></script>
+</body>
+</html>
