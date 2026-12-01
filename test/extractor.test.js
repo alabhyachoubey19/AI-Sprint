@@ -13,6 +13,14 @@ assert.equal(singleDate.task, "Rahul will send the revised budget");
 assert.deepEqual(singleDate.allDates, ["2026-12-11"]);
 assert.deepEqual(singleDate.flags, []);
 
+const [latestCue] = extractTasks(
+  "Rahul will send the revised budget no later than Friday.",
+  MEETING_DATE
+);
+assert.equal(latestCue.deadline, "2026-12-11");
+assert.equal(latestCue.deadlineRaw, "no later than Friday");
+assert.equal(latestCue.task, "Rahul will send the revised budget");
+
 const [multipleDates] = extractTasks(
   "Neha to submit the report by 15 Dec, kickoff is on 10 Dec.",
   MEETING_DATE
