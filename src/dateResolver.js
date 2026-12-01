@@ -5,10 +5,13 @@
  * next week, end of week/EOW, EOM, EOD, in N days/weeks, next month,
  * and absolute dates (15 Dec, Dec 15, 2026-12-15, 15/12/2026, 31 Feb).
  */
-function resolveDates(text, meetingDateStr, config = {}) {
+function resolveDates(text, meetingDate, config = {}) {
   const dateFormat = config.dateFormat || "DMY";
-  const baseDate = parseLocalISO(meetingDateStr);
-  if (!baseDate) return [];
+  const baseDate =
+    meetingDate instanceof Date && !Number.isNaN(meetingDate.getTime())
+      ? new Date(meetingDate.getFullYear(), meetingDate.getMonth(), meetingDate.getDate())
+      : parseLocalISO(meetingDate);
+  if (!baseDate || typeof text !== "string") return [];
 
   const hits = [];
   const monthMap = {
@@ -120,11 +123,39 @@ function resolveDates(text, meetingDateStr, config = {}) {
       cue: cue,
       iso: resolved,
       needsReview: needsReview,
-      index: match.index
+      index: match.index,
+      kind: /^\d{4}-\d{2}-\d{2}$/.test(lower) ||
+        /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(lower) ||
+        /^\d{1,2}(?:st|nd|rd|th)?\s+[a-z]+/i.test(lower) ||
+        /^[a-z]+\s+\d{1,2}/i.test(lower)
+        ? "absolute"
+        : "relative"
     });
   }
 
-  return hits;
+  if (Array.isArray(config.vagueWords)) {
+    for (const word of config.vagueWords) {
+      if (typeof word !== "string" || !word.trim()) continue;
+      const vaguePattern = new RegExp(`\\b${escapeRegex(word.trim())}\\b`, "gi");
+      let vagueMatch;
+      while ((vagueMatch = vaguePattern.exec(text)) !== null) {
+        hits.push({
+          raw: vagueMatch[0],
+          iso: null,
+          kind: "vague",
+          index: vagueMatch.index,
+          cue: null,
+          needsReview: false
+        });
+      }
+    }
+  }
+
+  return hits.sort((a, b) => a.index - b.index);
+}
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function parseLocalISO(str) {
