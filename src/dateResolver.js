@@ -5,10 +5,13 @@
  * next week, end of week/EOW, EOM, EOD, in N days/weeks, next month,
  * and absolute dates (15 Dec, Dec 15, 2026-12-15, 15/12/2026, 31 Feb).
  */
-function resolveDates(text, meetingDateStr, config = {}) {
+function resolveDates(text, meetingDate, config = {}) {
   const dateFormat = config.dateFormat || "DMY";
-  const baseDate = parseLocalISO(meetingDateStr);
-  if (!baseDate) return [];
+  const baseDate =
+    meetingDate instanceof Date && !Number.isNaN(meetingDate.getTime())
+      ? new Date(meetingDate.getFullYear(), meetingDate.getMonth(), meetingDate.getDate())
+      : parseLocalISO(meetingDate);
+  if (!baseDate || typeof text !== "string") return [];
 
   const hits = [];
   const monthMap = {
@@ -24,7 +27,7 @@ function resolveDates(text, meetingDateStr, config = {}) {
   };
 
   // Master regex capturing optional cue word + date expression
-  const pattern = /\b(?:(by|before|on|due|until|till)\s+)?(day after tomorrow|tomorrow|tmrw|today|yesterday|eod|eow|end of week|eom|next week|next month|in\s+\d+\s+(?:day|days|week|weeks)|(?:this|next)?\s*(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|\d{4}-\d{2}-\d{2}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+\d{4})?|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?)\b/gi;
+  const pattern = /\b(?:(no later than|by|before|on|due|until|till|latest)\s+)?(day after tomorrow|tomorrow|tmrw|today|yesterday|eod|eow|end of week|eom|next week|next month|in\s+\d+\s+(?:day|days|week|weeks)|(?:this|next)?\s*(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|\d{4}-\d{2}-\d{2}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+\d{4})?|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?)\b/gi;
 
   let match;
   while ((match = pattern.exec(text)) !== null) {
@@ -114,17 +117,48 @@ function resolveDates(text, meetingDateStr, config = {}) {
       }
     }
 
+    const dayMonthMatch = lower.match(/^\d{1,2}(?:st|nd|rd|th)?\s+([a-z]+)/);
+    const monthDayMatch = lower.match(/^([a-z]+)\s+\d{1,2}/);
+    const isAbsolute =
+      /^\d{4}-\d{2}-\d{2}$/.test(lower) ||
+      /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(lower) ||
+      (dayMonthMatch && monthMap[dayMonthMatch[1]] !== undefined) ||
+      (monthDayMatch && monthMap[monthDayMatch[1]] !== undefined);
+
     hits.push({
       raw: fullMatch,
       dateText: rawExpr,
       cue: cue,
       iso: resolved,
       needsReview: needsReview,
-      index: match.index
+      index: match.index,
+      kind: isAbsolute ? "absolute" : "relative"
     });
   }
 
-  return hits;
+  if (Array.isArray(config.vagueWords)) {
+    for (const word of config.vagueWords) {
+      if (typeof word !== "string" || !word.trim()) continue;
+      const vaguePattern = new RegExp(`\\b${escapeRegex(word.trim())}\\b`, "gi");
+      let vagueMatch;
+      while ((vagueMatch = vaguePattern.exec(text)) !== null) {
+        hits.push({
+          raw: vagueMatch[0],
+          iso: null,
+          kind: "vague",
+          index: vagueMatch.index,
+          cue: null,
+          needsReview: false
+        });
+      }
+    }
+  }
+
+  return hits.sort((a, b) => a.index - b.index);
+}
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function parseLocalISO(str) {

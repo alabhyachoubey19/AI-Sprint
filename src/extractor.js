@@ -44,6 +44,8 @@ const FALLBACK_CONFIG = {
     "everyone",
     "nobody"
   ],
+  vagueWords: ["asap", "soon", "whenever", "later", "at some point", "urgently"],
+  deadlineCues: ["by", "before", "due", "until", "till", "no later than", "latest"],
   unassignedLabel: "Unassigned"
 };
 
@@ -675,6 +677,120 @@ function detectOwner(sentence, config, attendees) {
   }
 }
 
+function getHitRaw(hit) {
+  if (typeof hit.raw === "string" && hit.raw) {
+    return hit.raw;
+  }
+  return typeof hit.dateText === "string" ? hit.dateText : "";
+}
+
+function removeDatePhrase(text, hit) {
+  const raw = getHitRaw(hit);
+  if (!raw) {
+    return text.trim();
+  }
+
+  const index =
+    Number.isInteger(hit.index) &&
+    text.slice(hit.index, hit.index + raw.length).toLowerCase() === raw.toLowerCase()
+      ? hit.index
+      : text.toLowerCase().indexOf(raw.toLowerCase());
+  if (index < 0) {
+    return text.trim();
+  }
+
+  return (text.slice(0, index) + text.slice(index + raw.length))
+    .replace(/\s+([,.;!?])/g, "$1")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/^[\s,;:.!?-]+|[\s,;:.!?-]+$/g, "")
+    .trim();
+}
+
+function getSharedActionPrefix(text, config) {
+  const cues = Array.isArray(config.actionCues) ? config.actionCues : [];
+  const orderedCues = cues
+    .filter((cue) => typeof cue === "string" && cue.trim())
+    .sort((a, b) => b.length - a.length);
+
+  for (const cue of orderedCues) {
+    const pattern = new RegExp(
+      `\\b${escapeRegex(cue.trim())}\\b\\s+([A-Za-z][A-Za-z'-]*)`,
+      "i"
+    );
+    const match = pattern.exec(text);
+    if (match) {
+      return text.slice(0, match.index + match[0].length).trim();
+    }
+  }
+  return "";
+}
+
+function splitDateClauses(text, dateHits, config) {
+  if (dateHits.length < 2) {
+    return null;
+  }
+
+  const separators = [];
+  const conjunction = /\band\b/gi;
+  let match;
+  while ((match = conjunction.exec(text)) !== null) {
+    const before = dateHits.filter((hit) => hit.index < match.index);
+    const after = dateHits.filter((hit) => hit.index > match.index);
+    if (before.length && after.length) {
+      separators.push({ index: match.index, length: match[0].length });
+    }
+  }
+  if (separators.length !== dateHits.length - 1) {
+    return null;
+  }
+
+  const parts = [];
+  let start = 0;
+  for (const separator of separators) {
+    parts.push({ start, text: text.slice(start, separator.index).trim() });
+    start = separator.index + separator.length;
+  }
+  parts.push({ start, text: text.slice(start).trim() });
+
+  if (parts.length !== dateHits.length) {
+    return null;
+  }
+
+  const sharedPrefix = getSharedActionPrefix(parts[0].text, config);
+  if (!hasActionCue(parts[0].text, parts[0].text.toLowerCase(), config.actionCues)) {
+    return null;
+  }
+
+  const clauses = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    const hit = dateHits[i];
+    if (hit.index < part.start || hit.index >= part.start + part.text.length) {
+      return null;
+    }
+
+    let clauseText = part.text;
+    if (
+      i > 0 &&
+      !hasActionCue(clauseText, clauseText.toLowerCase(), config.actionCues)
+    ) {
+      if (!sharedPrefix || !/^(?:the|a|an|this|that|my|our|his|her|their|its)\b/i.test(clauseText)) {
+        return null;
+      }
+      clauseText = `${sharedPrefix} ${clauseText}`;
+    }
+    clauses.push({ text: clauseText, hit });
+  }
+
+  return clauses;
+}
+
+function addFlag(flags, flag) {
+  if (!flags.includes(flag)) {
+    flags.push(flag);
+  }
+}
+
 // Extracts task objects from raw meeting notes with detected owners and flags.
 function extractTasks(notesText, meetingDate, config, attendees) {
   try {
@@ -692,27 +808,69 @@ function extractTasks(notesText, meetingDate, config, attendees) {
         continue;
       }
 
-      // Invoke resolveDates safely (returns [] when stubbed; full date parsing is added in the next step).
-      let dates = [];
+      let hits = [];
       try {
         const resolved = resolveDates(sentence.text, meetingDate, cfg);
-        dates = Array.isArray(resolved) ? resolved : [];
+        hits = Array.isArray(resolved)
+          ? resolved.filter((hit) => hit && typeof hit === "object")
+          : [];
       } catch (err) {
-        dates = [];
+        hits = [];
       }
 
       const { owner, flags } = detectOwner(sentence, cfg, attendees);
+      const dateHits = hits.filter((hit) => hit.kind !== "vague");
+      const allDates = hits
+        .filter((hit) => typeof hit.iso === "string" && hit.iso)
+        .map((hit) => hit.iso);
+      const datesAreMultiple = new Set(allDates).size > 1;
+      const hasVagueHit = hits.some((hit) => hit.kind === "vague");
+      const hasRealDate = dateHits.some((hit) => typeof hit.iso === "string" && hit.iso);
+      const taskFlags = flags.slice();
 
-      tasks.push({
-        id: `task-${tasks.length + 1}`,
-        task: sentence.text,
-        owner: owner,
-        deadline: null,
-        deadlineRaw: null,
-        allDates: dates,
-        originalSentence: sentence.originalText,
-        flags: flags
-      });
+      if (datesAreMultiple) {
+        addFlag(taskFlags, "multiple_dates");
+      }
+      if (hits.some((hit) => hit.needsReview || (hit.iso === null && hit.kind !== "vague"))) {
+        addFlag(taskFlags, "ambiguous_date");
+      }
+      if (hasVagueHit && !hasRealDate) {
+        addFlag(taskFlags, "vague_deadline");
+      } else if (hits.length === 0) {
+        addFlag(taskFlags, "no_deadline");
+      }
+
+      const deadlineCues = Array.isArray(cfg.deadlineCues)
+        ? cfg.deadlineCues.map((cue) => String(cue).trim().toLowerCase())
+        : [];
+      const chooseDeadlineHit = (candidates) =>
+        candidates.find(
+          (hit) => typeof hit.cue === "string" && deadlineCues.includes(hit.cue.toLowerCase())
+        ) || candidates[candidates.length - 1] || null;
+
+      const splitClauses = splitDateClauses(
+        sentence.text,
+        dateHits.filter((hit) => Number.isInteger(hit.index)),
+        cfg
+      );
+      const taskClauses = splitClauses || [{ text: sentence.text, hit: null }];
+
+      for (const clause of taskClauses) {
+        const deadlineHit = clause.hit || chooseDeadlineHit(dateHits);
+        tasks.push({
+          id: `task-${tasks.length + 1}`,
+          task: clause.hit ? removeDatePhrase(clause.text, clause.hit) : hits.reduce(
+            (cleaned, hit) => removeDatePhrase(cleaned, hit),
+            sentence.text
+          ),
+          owner: owner,
+          deadline: deadlineHit && typeof deadlineHit.iso === "string" ? deadlineHit.iso : null,
+          deadlineRaw: deadlineHit ? getHitRaw(deadlineHit) || null : null,
+          allDates: allDates,
+          originalSentence: sentence.originalText,
+          flags: taskFlags.slice()
+        });
+      }
     }
 
     return tasks;

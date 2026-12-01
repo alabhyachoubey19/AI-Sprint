@@ -1,0 +1,2 @@
+Date: 2026-12-08
+The team reviewed the launch schedule yesterday and agreed to keep the current scope; Elena will send the revised agenda by Dec 15; Marco needs to update the risk register in 3 days; the engineers finished the API review last Friday.
