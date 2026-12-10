@@ -1,163 +1,246 @@
-/* Browser UI for the meeting-notes action item extractor. */
+// src/app.js
 (function () {
-  "use strict";
+  const dateInput = document.getElementById("meeting-date");
+  const attendeesInput = document.getElementById("attendees-input");
+  const notesInput = document.getElementById("notes-input");
+  const statusMsg = document.getElementById("status-msg");
+  const extractBtn = document.getElementById("extract-btn");
+  const sampleBtn = document.getElementById("sample-btn");
+  const clearBtn = document.getElementById("clear-btn");
+  const copyBtn = document.getElementById("copy-btn");
+  const csvBtn = document.getElementById("csv-btn");
+  const summaryLine = document.getElementById("summary-line");
+  const resultsBody = document.getElementById("results-body");
 
-  const SAMPLE = `Date: 2026-12-07
-Rahul will send the revised budget by Friday.
-Priya to book the venue tomorrow.
-Someone needs to update the website.
-Amit will share the draft by Wednesday and the final by next Friday.
-Neha to submit the report by 15 Dec, kickoff is on 10 Dec.
-Sara will review the slides ASAP.
-We completed the survey last week.`;
+  let currentRows = [];
 
-  const $ = (id) => document.getElementById(id);
-  const notes = $("notes");
-  const meetingDate = $("meeting-date");
-  const attendees = $("attendees");
-  const tbody = $("results-body");
-  const summary = $("summary");
-  const error = $("input-error");
-  const dateNotice = $("date-notice");
-  let tasks = [];
-  let meetingDateWasEdited = false;
-
-  function localToday() {
+  // Default meeting date to today in YYYY-MM-DD local format
+  function getTodayISO() {
     const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
   }
 
-  function parseLocalDate(value) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) return null;
-    const [year, month, day] = value.split("-").map(Number);
-    const date = new Date(year, month - 1, day);
-    return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : null;
-  }
+  dateInput.value = getTodayISO();
 
-  function findDateInNotes(text) {
-    const match = text.match(/^\s*Date\s*:\s*(\d{4}-\d{2}-\d{2})\s*$/im);
-    return match && parseLocalDate(match[1]) ? match[1] : null;
-  }
-
-  function escapeHTML(value) {
-    return String(value == null ? "" : value).replace(/[&<>"']/g, (char) => ({
-      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-    })[char]);
-  }
-
-  function formatDate(value) {
-    if (!value) return "No deadline";
-    const date = parseLocalDate(value);
-    return date ? new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" }).format(date) : value;
-  }
-
-  function flagBadges(task) {
-    const badges = [];
-    if (task.flags.includes("no_owner")) badges.push('<span class="badge badge-owner">Unassigned</span>');
-    if (task.flags.includes("multiple_dates")) badges.push('<span class="badge badge-multiple">Multiple dates</span>');
-    if (task.flags.includes("ambiguous_date")) badges.push('<span class="badge badge-review">Ambiguous date</span>');
-    if (task.flags.includes("vague_deadline")) badges.push('<span class="badge badge-review">Vague deadline</span>');
-    if (task.flags.includes("no_deadline")) badges.push('<span class="badge badge-review">No deadline</span>');
-    return badges.join(" ");
-  }
-
-  function render() {
-    if (!tasks.length) {
-      tbody.innerHTML = '<tr class="empty-row"><td colspan="5">No action items found. Try adding clearer action phrases such as “will send” or “please review”.</td></tr>';
-      summary.textContent = "0 tasks found.";
-      $("copy-button").disabled = true;
-      $("csv-button").disabled = true;
-      return;
-    }
-    const unassigned = tasks.filter((task) => task.flags.includes("no_owner")).length;
-    const review = tasks.filter((task) => task.flags.some((flag) => ["ambiguous_date", "vague_deadline", "no_deadline"].includes(flag))).length;
-    summary.textContent = `${tasks.length} task${tasks.length === 1 ? "" : "s"} · ${unassigned} unassigned · ${review} need${review === 1 ? "s" : ""} review`;
-    tbody.innerHTML = tasks.map((task, index) => `<tr>
-      <td class="row-number">${index + 1}</td>
-      <td><div class="task-text">${escapeHTML(task.task || "(task details unclear)")}</div><div class="badges">${flagBadges(task)}</div></td>
-      <td>${escapeHTML(task.owner)}</td>
-      <td>${escapeHTML(formatDate(task.deadline))}</td>
-      <td class="original-text">${escapeHTML(task.originalSentence)}</td>
-    </tr>`).join("");
-    $("copy-button").disabled = false;
-    $("csv-button").disabled = false;
-  }
-
-  function extract() {
-    error.hidden = true;
-    dateNotice.textContent = "";
-    if (!notes.value.trim()) {
-      tasks = [];
-      render();
-      error.textContent = "Paste meeting notes first.";
-      error.hidden = false;
-      return;
-    }
-    let date = parseLocalDate(meetingDate.value);
-    if (!meetingDateWasEdited || !meetingDate.value) {
-      const detected = findDateInNotes(notes.value);
-      if (detected) {
-        meetingDate.value = detected;
-        date = parseLocalDate(detected);
-        dateNotice.textContent = `Meeting date detected from notes: ${detected}.`;
+  // Auto-detect "Date: 3 Dec 2026" line in meeting notes
+  notesInput.addEventListener("input", () => {
+    const firstLines = notesInput.value.split("\n").slice(0, 5).join("\n");
+    const dateLineMatch = firstLines.match(/^\s*Date\s*:\s*(.+)$/im);
+    if (dateLineMatch && window.DateResolver) {
+      const hits = window.DateResolver.resolveDates(
+        dateLineMatch[1].trim(),
+        dateInput.value || getTodayISO(),
+        window.CONFIG || {}
+      );
+      if (hits.length > 0 && hits[0].iso) {
+        dateInput.value = hits[0].iso;
       }
     }
-    if (!date) {
-      if (!findDateInNotes(notes.value)) {
-        meetingDate.value = localToday();
-        date = parseLocalDate(meetingDate.value);
-        dateNotice.textContent = "No valid meeting date was set; using today.";
-      }
-    }
-    const attendeeNames = attendees.value.split(",").map((name) => name.trim()).filter(Boolean);
-    tasks = window.Extractor.extractTasks(notes.value, date, window.CONFIG, attendeeNames);
-    render();
-  }
-
-  function toTSV() {
-    const rows = [["#", "Task", "Owner", "Deadline", "Original sentence", "Flags"]];
-    tasks.forEach((task, index) => rows.push([index + 1, task.task, task.owner, task.deadline || "", task.originalSentence, task.flags.join(", ")]));
-    return rows.map((row) => row.map((value) => String(value == null ? "" : value).replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
-  }
-
-  function toCSV() {
-    const rows = [["#", "Task", "Owner", "Deadline", "Original sentence", "Flags"]];
-    tasks.forEach((task, index) => rows.push([index + 1, task.task, task.owner, task.deadline || "", task.originalSentence, task.flags.join(", ")]));
-    return rows.map((row) => row.map((value) => `"${String(value == null ? "" : value).replace(/"/g, '""')}"`).join(",")).join("\r\n");
-  }
-
-  $("extract-button").addEventListener("click", extract);
-  $("sample-button").addEventListener("click", () => {
-    notes.value = SAMPLE;
-    meetingDate.value = "";
-    meetingDateWasEdited = false;
-    dateNotice.textContent = "Sample notes loaded. The meeting date will be detected when you extract.";
-    error.hidden = true;
-    notes.focus();
   });
-  meetingDate.addEventListener("change", () => { meetingDateWasEdited = true; });
-  $("copy-button").addEventListener("click", async () => {
+
+  function showMessage(text, isInfo = false) {
+    statusMsg.textContent = text;
+    statusMsg.className = isInfo ? "status-msg info" : "status-msg";
+  }
+
+  function escapeHTML(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function runExtraction() {
+    const notes = notesInput.value.trim();
+    const meetingDate = dateInput.value;
+
+    if (!notes) {
+      showMessage("Please paste or type some meeting notes first.");
+      return;
+    }
+
+    if (!meetingDate || !/^\d{4}-\d{2}-\d{2}$/.test(meetingDate)) {
+      showMessage("Please select a valid meeting date.");
+      return;
+    }
+
+    const [y, m, d] = meetingDate.split("-").map(Number);
+    const checkDate = new Date(y, m - 1, d);
+    if (
+      checkDate.getFullYear() !== y ||
+      checkDate.getMonth() !== m - 1 ||
+      checkDate.getDate() !== d
+    ) {
+      showMessage("Invalid calendar date selected.");
+      return;
+    }
+
+    showMessage("");
+
+    const attendees = attendeesInput.value
+      .split(",")
+      .map((name) => name.trim())
+      .filter(Boolean);
+
+    const config = window.CONFIG || {};
+    const extractorObj = window.Extractor;
+
+    if (!extractorObj || typeof extractorObj.extractTasks !== "function") {
+      showMessage("Error: Extractor module not loaded. Check script order.");
+      return;
+    }
+
+    const rawTasks = extractorObj.extractTasks(notes, meetingDate, config, attendees);
+    renderTable(rawTasks);
+  }
+
+  function renderTable(tasks) {
+    currentRows = [];
+    resultsBody.innerHTML = "";
+
+    if (!Array.isArray(tasks) || tasks.length === 0) {
+      resultsBody.innerHTML =
+        '<tr class="empty-row"><td colspan="5">No actionable tasks found in these notes.</td></tr>';
+      summaryLine.textContent = "0 tasks · 0 unassigned";
+      copyBtn.disabled = true;
+      csvBtn.disabled = true;
+      return;
+    }
+
+    let unassignedCount = 0;
+
+    tasks.forEach((item, idx) => {
+      const flags = Array.isArray(item.flags) ? item.flags : [];
+      const isUnassigned =
+        flags.includes("no_owner") ||
+        !item.owner ||
+        item.owner.toLowerCase() === "unassigned";
+
+      if (isUnassigned) unassignedCount++;
+
+      // Resolve deadline from item.deadline or fallback to item.allDates
+      let deadlineDisplay = item.deadline || "";
+      let needsDateReview = flags.includes("invalid_date") || flags.includes("needs_review");
+
+      if (!deadlineDisplay && Array.isArray(item.allDates) && item.allDates.length > 0) {
+        const primary = item.allDates[0];
+        deadlineDisplay = primary.iso || primary.raw || "";
+        if (primary.needsReview) needsDateReview = true;
+      }
+
+      if (!deadlineDisplay) {
+        deadlineDisplay = needsDateReview ? "Needs review" : "No deadline";
+      }
+
+      const badges = [];
+      if (isUnassigned) {
+        badges.push('<span class="badge badge-unassigned">Unassigned</span>');
+      }
+      if (needsDateReview) {
+        badges.push('<span class="badge badge-review">Check Date</span>');
+      }
+      if (flags.includes("multi_date") || (Array.isArray(item.allDates) && item.allDates.length > 1)) {
+        badges.push('<span class="badge badge-multi">Multi-date</span>');
+      }
+
+      const rowObj = {
+        index: idx + 1,
+        task: item.task || "",
+        owner: item.owner || "Unassigned",
+        deadline: deadlineDisplay,
+        original: item.originalSentence || ""
+      };
+      currentRows.push(rowObj);
+
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td>${rowObj.index}</td>
+        <td>${escapeHTML(rowObj.task)}</td>
+        <td>${escapeHTML(rowObj.owner)}${isUnassigned ? badges[0] : ""}</td>
+        <td>${escapeHTML(rowObj.deadline)}${badges.filter((b) => !b.includes("badge-unassigned")).join("")}</td>
+        <td class="orig-sentence">${escapeHTML(rowObj.original)}</td>
+      `;
+      resultsBody.appendChild(tr);
+    });
+
+    const taskWord = tasks.length === 1 ? "task" : "tasks";
+    summaryLine.textContent = `${tasks.length} ${taskWord} · ${unassignedCount} unassigned`;
+    copyBtn.disabled = false;
+    csvBtn.disabled = false;
+  }
+
+  // Load sample meeting notes
+  sampleBtn.addEventListener("click", () => {
+    dateInput.value = "2026-12-07";
+    attendeesInput.value = "Rahul, Priya, Sneha, Aman";
+    notesInput.value = [
+      "Date: 2026-12-07",
+      "- Rahul will finalize the API contract by Friday.",
+      "- Priya: I'll update the UI mockups tomorrow and send them to the team.",
+      "- Someone needs to fix the login bug by EOD.",
+      "- Sneha and Aman should prepare the demo deck before 15 Dec.",
+      "- We already completed the database migration yesterday."
+    ].join("\n");
+    showMessage("");
+    runExtraction();
+  });
+
+  // Clear all inputs and output
+  clearBtn.addEventListener("click", () => {
+    notesInput.value = "";
+    attendeesInput.value = "";
+    dateInput.value = getTodayISO();
+    currentRows = [];
+    resultsBody.innerHTML =
+      '<tr class="empty-row"><td colspan="5">Paste notes on the left and click <strong>Extract</strong>.</td></tr>';
+    summaryLine.textContent = "0 tasks · 0 unassigned";
+    copyBtn.disabled = true;
+    csvBtn.disabled = true;
+    showMessage("");
+  });
+
+  // Copy table as tab-separated values
+  copyBtn.addEventListener("click", async () => {
+    if (currentRows.length === 0) return;
+    const header = ["#", "Task", "Owner", "Deadline", "Original sentence"].join("\t");
+    const lines = currentRows.map((r) =>
+      [r.index, r.task, r.owner, r.deadline, r.original].join("\t")
+    );
+    const tsv = [header, ...lines].join("\n");
+
     try {
-      await navigator.clipboard.writeText(toTSV());
-      summary.textContent = `${tasks.length} tasks · table copied to clipboard.`;
-    } catch (_) {
-      const helper = document.createElement("textarea");
-      helper.value = toTSV();
-      document.body.appendChild(helper);
-      helper.select();
-      document.execCommand("copy");
-      helper.remove();
-      summary.textContent = `${tasks.length} tasks · table copied to clipboard.`;
+      await navigator.clipboard.writeText(tsv);
+      showMessage("Table copied to clipboard!", true);
+      setTimeout(() => showMessage(""), 2500);
+    } catch (err) {
+      showMessage("Clipboard copy failed. Try Download CSV.");
     }
   });
-  $("csv-button").addEventListener("click", () => {
-    const blob = new Blob(["\uFEFF" + toCSV()], { type: "text/csv;charset=utf-8" });
+
+  // Download table as CSV file
+  csvBtn.addEventListener("click", () => {
+    if (currentRows.length === 0) return;
+    const escCSV = (val) => `"${String(val).replace(/"/g, '""')}"`;
+    const header = ["#", "Task", "Owner", "Deadline", "Original sentence"].map(escCSV).join(",");
+    const lines = currentRows.map((r) =>
+      [r.index, r.task, r.owner, r.deadline, r.original].map(escCSV).join(",")
+    );
+    const csvContent = [header, ...lines].join("\n");
+
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "meeting-action-items.csv";
+    link.download = `action-items-${dateInput.value || "export"}.csv`;
+    document.body.appendChild(link);
     link.click();
+    document.body.removeChild(link);
     URL.revokeObjectURL(url);
   });
-  meetingDate.value = localToday();
+
+  extractBtn.addEventListener("click", runExtraction);
 })();
